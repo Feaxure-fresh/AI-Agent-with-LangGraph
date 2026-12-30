@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="426" viewBox="0 0 540 426" role="img" aria-labelledby="title desc">
+  <title id="title">Agent 字数检查循环</title>
+  <desc id="desc">process_files 到 agent 再到 check_length。continue 从右侧返回 agent，end 向下退出至 END。</desc>
+  <rect width="540" height="426" fill="#fff" rx="12"/>
+  <g fill="#f8fafc" stroke="#334155" stroke-width="1.8">
+    <rect x="32" y="24" width="250" height="58" rx="7"/>
+    <rect x="32" y="140" width="250" height="58" rx="7"/>
+    <rect x="32" y="256" width="250" height="58" rx="7"/>
+  </g>
+  <g fill="none" stroke="#334155" stroke-width="2.3">
+    <path d="M157 83V132 M157 199V248 M157 315V379H210 M282 379H326"/>
+    <path d="M282 285H318 M444 285H500V169H292" stroke="#0369a1" stroke-width="3"/>
+  </g>
+  <path d="M150 126h14l-7 13z M150 242h14l-7 13z M322 372v14l13-7z" fill="#334155"/>
+  <path d="M298 161v16l-15-8z" fill="#0369a1"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#1e293b" text-anchor="middle">
+    <text x="157" y="60">process_files</text>
+    <text x="157" y="176">agent</text>
+    <text x="157" y="292">check_length</text>
+    <text x="381" y="292" fill="#0369a1" font-weight="bold">continue</text>
+    <text x="246" y="386">end</text>
+    <text x="377" y="386" font-weight="bold">END</text>
+  </g>
+</svg>

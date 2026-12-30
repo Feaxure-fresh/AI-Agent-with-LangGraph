@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "env": "keys.env",
+  "graphs": {
+    "local_agent": "agent_graph:graph"
+  }
+}
