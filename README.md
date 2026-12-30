@@ -2,7 +2,18 @@
 
 Title: Build An AI Agent From Scratch
 
-**目录**　[准备工作](#准备工作) · [功能实现](#功能实现) · [langgraph进阶](#langgraph进阶) · [附件](#附件)
+这是我学习用 LangGraph 从零构建 AI Agent 的个人笔记。整个项目都围绕 LangGraph 展开：先用 LangChain 的 `create_agent` 跑通最简单的一问一答，再用 LangGraph 的 `StateGraph` 自己定义节点、状态和执行顺序。
+
+最终，我们会做出一个**能在网页上对话、搜索资料、读取 PDF，并按字数要求自动修改回答的 AI 助手**。比如，上传一份介绍鲸鱼的 PDF，让它写一段 30 字的介绍。如果字数不符合要求，助手会带着调整提示重新生成，直到达标或达到重试上限。
+
+读完这篇笔记，你可以学会：
+
+1. 接入大语言模型，让 Agent 根据问题选择 Wikipedia 或网络搜索工具。
+2. 用检查点和 `thread_id` 保存多轮对话，在不同会话之间切换。
+3. 将 Agent 接入 Agent Chat UI，把 PDF 附件中的文字和问题一起交给模型。
+4. 用 `StateGraph` 串联文件解析、模型调用和字数检查，通过条件边控制重试和退出。
+
+**目录**　[准备工作](#准备工作) · [功能实现](#功能实现) · [langgraph进阶](#langgraph进阶)
 
 ## 准备工作
 
@@ -41,7 +52,54 @@ ANTHROPIC_API_KEY=""
 
 ### 1、构建agent的LLM大脑
 
-[main.py](examples/main.py#L1-L41)
+<details>
+<summary><strong>main.py · 第一步：单轮问答</strong></summary>
+
+```python
+import os
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+from langchain_anthropic import ChatAnthropic
+
+def build_llm():
+    provider = os.getenv("LLM_PROVIDER", "openai").lower()
+    if provider == "anthropic":
+        model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+        return ChatAnthropic(model=model, temperature=0.2)
+
+    base_url = os.getenv("OPENAI_BASE_URL", "").strip()
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    api_key = os.getenv("OPENAI_API_KEY")
+    kwargs = {"model": model, "temperature": 0.2}
+    if base_url and base_url.lower() != "none":
+        kwargs["base_url"] = base_url
+    if api_key:
+        kwargs["api_key"] = api_key
+    return ChatOpenAI(**kwargs)
+
+def main():
+    load_dotenv(dotenv_path="keys.env")
+
+    llm = build_llm()
+
+    query = input("Ask a question: ").strip()
+    agent = create_agent(
+        model=llm,
+        system_prompt="You are a helpful research assistant.",
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": query}]})
+    messages = result.get("messages", [])
+    if messages:
+        print(messages[-1].content)
+    else:
+        print("No response returned.")
+
+if __name__ == "__main__":
+    main()
+```
+
+</details>
 
 agent.invoke相当于智能体逻辑的“启动按钮”。它接收你的输入，将其送入推理循环，并在智能体完成“思考”和使用工具后返回最终结果。
 
@@ -95,7 +153,57 @@ Prompt: 确定目前最流行的无线耳机型号并确认其供货情况。
 
 下面我们修改构建agent时的操作，将我们构建的工具传入agent，并告诉他必要时请使用工具：
 
-[with_tools.py](examples/with_tools.py#L1-L9)
+<details>
+<summary><strong>main.py · 第二步：接入搜索工具</strong></summary>
+
+```python
+import os
+from tool import build_tools
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+from langchain_anthropic import ChatAnthropic
+
+def build_llm():
+    provider = os.getenv("LLM_PROVIDER", "openai").lower()
+    if provider == "anthropic":
+        model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+        return ChatAnthropic(model=model, temperature=0.2)
+
+    base_url = os.getenv("OPENAI_BASE_URL", "").strip()
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    api_key = os.getenv("OPENAI_API_KEY")
+    kwargs = {"model": model, "temperature": 0.2}
+    if base_url and base_url.lower() != "none":
+        kwargs["base_url"] = base_url
+    if api_key:
+        kwargs["api_key"] = api_key
+    return ChatOpenAI(**kwargs)
+
+def main():
+    load_dotenv(dotenv_path="keys.env")
+
+    llm = build_llm()
+
+    query = input("Ask a question: ").strip()
+    tools = build_tools()
+    agent = create_agent(
+        model=llm,
+        tools=tools,
+        system_prompt="You are a helpful research assistant. Use the tools when they are useful.",
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": query}]})
+    messages = result.get("messages", [])
+    if messages:
+        print(messages[-1].content)
+    else:
+        print("No response returned.")
+
+if __name__ == "__main__":
+    main()
+```
+
+</details>
 
 <details>
 <summary><strong>🔍 运行结果 · Wikipedia 搜索</strong></summary>
@@ -143,7 +251,79 @@ AI 应用需要记忆来跨多个交互共享上下文。在 LangGraph 中，可
 
 下面我们基于MemorySaver方法为Agent简单添加一个保存在内存中的短期记忆：
 
-[memory.py](examples/memory.py#L1-L38)
+<details>
+<summary><strong>main.py · 第三步：加入短期记忆与会话切换</strong></summary>
+
+```python
+import os
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
+from tool import build_tools
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+from langchain_anthropic import ChatAnthropic
+
+def build_llm():
+    provider = os.getenv("LLM_PROVIDER", "openai").lower()
+    if provider == "anthropic":
+        model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+        return ChatAnthropic(model=model, temperature=0.2)
+
+    base_url = os.getenv("OPENAI_BASE_URL", "").strip()
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    api_key = os.getenv("OPENAI_API_KEY")
+    kwargs = {"model": model, "temperature": 0.2}
+    if base_url and base_url.lower() != "none":
+        kwargs["base_url"] = base_url
+    if api_key:
+        kwargs["api_key"] = api_key
+    return ChatOpenAI(**kwargs)
+
+def main():
+    load_dotenv(dotenv_path="keys.env")
+
+    tools = build_tools()
+    llm = build_llm()
+
+    checkpointer = MemorySaver()
+    agent = create_agent(
+        model=llm,
+        tools=tools,
+        system_prompt="You are a helpful research assistant. Use the tools when they are useful.",
+        checkpointer=checkpointer,
+    )
+    session_id = "default"
+    while True:
+        query = input(f"You[{session_id}]: ").strip()
+        if not query:
+            print("Please enter a question or type 'exit' to quit.")
+            continue
+        if query.lower() in {"exit", "quit", "q"}:
+            print("Goodbye.")
+            break
+        if query.startswith("/switch "):
+            new_session = query.replace("/switch ", "", 1).strip()
+            if not new_session:
+                print("Usage: /switch <session_id>")
+                continue
+            session_id = new_session
+            print(f"Switched to session: {session_id}")
+            continue
+
+        config = {"configurable": {"thread_id": session_id}}
+        result = agent.invoke({"messages": [HumanMessage(content=query)]}, config=config)
+        messages = result.get("messages", [])
+        if messages:
+            print(f"Assistant: {messages[-1].content}")
+        else:
+            print("Assistant: No response returned.")
+
+if __name__ == "__main__":
+    main()
+```
+
+</details>
 
 当运行：
 
@@ -188,7 +368,7 @@ https://github.com/langchain-ai/agent-chat-ui
 
 首先，构建一个json作为配置文件：
 
-- dependencies: 要添加到 Python 导入路径中的路径（因为需要导入tools.py和main.py中的方法，故路径设置为当前路径）；
+- dependencies: 要添加到 Python 导入路径中的路径（因为需要导入tool.py和main.py中的方法，故路径设置为当前路径）；
 
 - env: 需要导入的environment文件；
 
@@ -206,7 +386,29 @@ https://github.com/langchain-ai/agent-chat-ui
 
 其次，创建agent_graph.py作为Agent的定义：
 
-[agent_graph.py](examples/agent_graph.py#L1-L16)
+<details>
+<summary><strong>agent_graph.py · 第一步：注册网页对话助手</strong></summary>
+
+```python
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+
+from tool import build_tools
+from main import build_llm
+
+load_dotenv(dotenv_path="keys.env")
+
+tools = build_tools()
+llm = build_llm()
+
+graph = create_agent(
+    model=llm,
+    tools=tools,
+    system_prompt="You are a helpful research assistant. Use the tools when they are useful.",
+)
+```
+
+</details>
 
 最后，运行下面的命令行代码：
 
@@ -288,7 +490,22 @@ def process_file_attachments(state: Annotated[dict, add_messages]):
 
 **第三步：构建图**
 
-[workflow.py](examples/workflow.py#L1-L9)
+<details>
+<summary><strong>构建图 · 从文件处理节点到 Agent 节点</strong></summary>
+
+```python
+# Create the Graph
+workflow = StateGraph(MessagesState)
+# Add Nodes to the Graph
+workflow.add_node("process_files", process_file_attachments)
+workflow.add_node("agent", invoke_agent)
+# Define the Flow (Edges)
+workflow.set_entry_point("process_files")  # Where to start
+workflow.add_edge("process_files", "agent")  # Linear flow
+workflow.add_edge("agent", END)  # End the workflow
+```
+
+</details>
 
 **第四步：编译与执行**
 
@@ -334,7 +551,118 @@ graph = workflow.compile()  # Creates an executable graph
 
 下面我们修改agent_graph.py，使其支持读取传入的pdf文件，并将内容与prompt一起输入到LLM中：
 
-[pdf_graph.py](examples/pdf_graph.py#L1-L105)
+<details>
+<summary><strong>agent_graph.py · 第二步：读取 PDF 并调用 Agent</strong></summary>
+
+```python
+import base64
+import io
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langgraph.graph import StateGraph, END
+from langgraph.graph.message import MessagesState, add_messages
+from pypdf import PdfReader
+from typing import Annotated
+
+from tool import build_tools
+from main import build_llm
+
+load_dotenv(dotenv_path="keys.env")
+
+tools = build_tools()
+llm = build_llm()
+
+
+def _read_pdf_from_base64(data_b64: str, filename: str = "document.pdf") -> str:
+    """Extract text from PDF sent as base64 (agent-chat-ui format)."""
+    try:
+        data = base64.b64decode(data_b64)
+        reader = PdfReader(io.BytesIO(data))
+        parts = []
+        for i, page in enumerate(reader.pages, 1):
+            text = page.extract_text()
+            if text and text.strip():
+                parts.append(f"--- Page {i} ---\n{text}")
+        return "\n\n".join(parts) if parts else "[No text could be extracted from the PDF.]"
+    except Exception as e:
+        return f"[Error reading PDF {filename}: {str(e)}]"
+
+
+def process_file_attachments(state: Annotated[dict, add_messages]):
+    """Process PDF attachments from base64: extract content and replace file blocks with text."""
+    messages = state.get("messages", [])
+    processed_messages = []
+
+    for message in messages:
+        if not isinstance(message, HumanMessage) or not isinstance(message.content, list):
+            processed_messages.append(message)
+            continue
+
+        text_parts = []
+        pdf_parts = []
+        needs_processing = False
+
+        for block in message.content:
+            if not isinstance(block, dict):
+                continue
+
+            block_type = block.get("type", "")
+            if block_type == "text":
+                if t := block.get("text"):
+                    text_parts.append(str(t))
+            elif block_type == "file":
+                data_b64 = block.get("data")
+                mime = block.get("mimeType", block.get("mime_type", "")) or ""
+                filename = (block.get("metadata") or {}).get("filename") or (block.get("metadata") or {}).get("name") or "document.pdf"
+
+                if isinstance(data_b64, str) and "pdf" in mime.lower():
+                    needs_processing = True
+                    pdf_parts.append(f"\n\n[PDF Content from {filename}]:\n{_read_pdf_from_base64(data_b64, filename)}")
+                # Skip non-PDF files silently
+
+        if needs_processing:
+            combined = "".join(text_parts) + "".join(pdf_parts)
+            processed_messages.append(HumanMessage(content=combined, id=getattr(message, "id", None)))
+        else:
+            processed_messages.append(message)
+
+    return {"messages": processed_messages}
+
+
+# Create the base agent
+base_agent = create_agent(
+    model=llm,
+    tools=tools,
+    system_prompt="You are a helpful research assistant. Use the tools when they are useful. When PDF files are uploaded, their content will be automatically extracted and included in the conversation.",
+)
+
+# Create a wrapper function to invoke the agent
+def invoke_agent(state: Annotated[dict, add_messages]):
+    """Invoke the base agent with the processed messages."""
+    result = base_agent.invoke(state)
+    return result
+
+# Create a wrapper graph that processes file attachments first
+workflow = StateGraph(MessagesState)
+
+# Add node to process file attachments
+workflow.add_node("process_files", process_file_attachments)
+# Add the agent invocation as a node
+workflow.add_node("agent", invoke_agent)
+
+# Set entry point
+workflow.set_entry_point("process_files")
+# After processing files, go to agent
+workflow.add_edge("process_files", "agent")
+# Agent returns the result with messages
+workflow.add_edge("agent", END)
+
+# Compile the graph
+graph = workflow.compile()
+```
+
+</details>
 
 entry point：entry point是图启动时运行的第一个或几个节点。可以使用虚拟 START 节点的 add_edge 方法将节点添加到要执行的第一个节点，从而指定进入图的位置：
 
@@ -367,7 +695,322 @@ Answer:
 
 下面我们来实现check_length方法：
 
-[check_length.py](examples/check_length.py#L1-L302)
+下面三个折叠块都是对上一版 `agent_graph.py` 的局部修改。先把新增的导入放到文件顶部，再把检查函数放在创建 `workflow` 之前。
+
+<details>
+<summary><strong>agent_graph.py · 第三步：添加字数检查与调整提示</strong></summary>
+
+```python
+import re
+import uuid
+from typing import Optional, Tuple
+from langchain_core.messages import AIMessage, ToolMessage
+
+def _is_chinese(text: str) -> bool:
+    """Check if text contains Chinese characters."""
+    if not text:
+        return False
+    # Check for Chinese characters (CJK Unified Ideographs)
+    chinese_pattern = re.compile(r'[\u4e00-\u9fff]+')
+    return bool(chinese_pattern.search(text))
+
+def _extract_length_requirement(text: str) -> Optional[Tuple[str, int]]:
+    """
+    Extract length requirement from Chinese text.
+    Returns tuple (comparison_type, length) or None.
+    comparison_type: 'less' (<), 'greater' (>), 'less_equal' (<=), 'greater_equal' (>=)
+    """
+    if not text:
+        return None
+
+    # Patterns to match: " 小于 100 字 ", " 大于 50 字 ", " 不超过 100 字 ", " 不少于 50 字 ", etc.
+    patterns = [
+        (r'小于(\d+)字', 'less'),
+        (r'少于(\d+)字', 'less'),
+        (r'不超过(\d+)字', 'less_equal'),
+        (r'不大于(\d+)字', 'less_equal'),
+        (r'大于(\d+)字', 'greater'),
+        (r'多于(\d+)字', 'greater'),
+        (r'不少于(\d+)字', 'greater_equal'),
+        (r'不小于(\d+)字', 'greater_equal'),
+        (r'等于(\d+)字', 'equal'),
+        (r'(\d+)字以内', 'less_equal'),
+        (r'(\d+)字以上', 'greater_equal'),
+    ]
+
+    for pattern, comp_type in patterns:
+        match = re.search(pattern, text)
+        if match:
+            length = int(match.group(1))
+            return (comp_type, length)
+
+    return None
+
+def _check_length(content: str, requirement: Tuple[str, int]) -> Tuple[bool, str]:
+    """
+    Check if content length meets requirement.
+    Returns (meets_requirement, adjustment_prompt)
+    """
+    comp_type, target_length = requirement
+    actual_length = len(content)
+
+    meets = False
+    if comp_type == 'less':
+        meets = actual_length < target_length
+    elif comp_type == 'less_equal':
+        meets = actual_length <= target_length
+    elif comp_type == 'greater':
+        meets = actual_length > target_length
+    elif comp_type == 'greater_equal':
+        meets = actual_length >= target_length
+    elif comp_type == 'equal':
+        meets = actual_length == target_length
+
+    if meets:
+        return (True, "")
+
+    # Generate explicit adjustment prompt based on comp_type
+    if comp_type == 'less':
+        return (False, f" 请使用小于 {target_length} 字 ")
+    elif comp_type == 'less_equal':
+        return (False, f" 请使用不超过 {target_length} 字 ")
+    elif comp_type == 'greater':
+        return (False, f" 请使用大于 {target_length} 字 ")
+    elif comp_type == 'greater_equal':
+        return (False, f" 请使用不少于 {target_length} 字 ")
+    elif comp_type == 'equal':
+        return (False, f" 请使用等于 {target_length} 字 ")
+    else:
+        return (False, " 请调整回答长度 ")
+
+def check_length(state: Annotated[dict, add_messages]):
+    """
+    Check if the last AI message meets length requirements.
+    Only checks Chinese content. If not Chinese, returns as-is.
+    Accumulates debug_info and hides intermediate responses.
+    """
+    messages = state.get("messages", [])
+
+    # Count adjustment attempts - look for explicit prompts like " 请使用不少于 100 字 "
+    adjustment_count = sum(1 for msg in messages
+                          if isinstance(msg, HumanMessage) and
+                          isinstance(msg.content, str) and
+                          (" 请使用" in msg.content and " 字 " in msg.content))
+
+    # Maximum retry limit to prevent infinite loops
+    MAX_RETRIES = 5
+
+    # Find the last AI message
+    last_ai_message = None
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage):
+            last_ai_message = msg
+            break
+
+    if not last_ai_message:
+        # No AI message yet, proceed to agent
+        return state
+
+    # Extract content from last AI message
+    content = last_ai_message.content
+    if isinstance(content, list):
+        # Extract text from content list
+        text_content = ""
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text_content += str(block.get("text", ""))
+            elif isinstance(block, str):
+                text_content += block
+        content = text_content
+    else:
+        content = str(content)
+
+    # Remove any existing debug_info from content (in case of retries)
+    # Split by debug_info marker to get clean content
+    if " 🔍  [ 长度检查调试信息 ]" in content:
+        parts = content.split(" 🔍  [ 长度检查调试信息 ]")
+        content = parts[0].strip()
+
+    # Check if content is Chinese
+    if not _is_chinese(content):
+        # Not Chinese, return as-is
+        return state
+
+    # Find length requirement from human messages (skip adjustment prompts)
+    length_requirement = None
+    original_user_message = None
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            msg_content = msg.content
+            if isinstance(msg_content, list):
+                text_content = ""
+                for block in msg_content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        text_content += str(block.get("text", ""))
+                    elif isinstance(block, str):
+                        text_content += block
+                msg_content = text_content
+            else:
+                msg_content = str(msg_content)
+
+            # Skip adjustment prompts
+            if " 请使用" in msg_content and " 字 " in msg_content:
+                continue
+
+            requirement = _extract_length_requirement(msg_content)
+            if requirement:
+                length_requirement = requirement
+                original_user_message = msg
+                break
+
+    if not length_requirement:
+        # No length requirement found, return as-is
+        return state
+
+    # Check length
+    meets_requirement, adjustment_prompt = _check_length(content, length_requirement)
+
+    # Prepare debugging information
+    comp_type, target_length = length_requirement
+    current_length = len(content)
+    attempt_number = adjustment_count + 1
+
+    # Format requirement description
+    req_desc = {
+        'less': f' 小于 {target_length} 字 ',
+        'less_equal': f' 不超过 {target_length} 字 ',
+        'greater': f' 大于 {target_length} 字 ',
+        'greater_equal': f' 不少于 {target_length} 字 ',
+        'equal': f' 等于 {target_length} 字 '
+    }.get(comp_type, f'{comp_type} {target_length} 字 ')
+
+    # Create debugging info string (compact format)
+    debug_info = f" 🔍  [ 长度检查调试信息 ] 检查次数 : 第  {attempt_number} 次 当前回答长度 : {current_length} 字  目标要求 : {req_desc} 状态 : {'✓ 符合要求 ' if meets_requirement else '✗ 需要调整 '}"
+    if not meets_requirement:
+        debug_info += f" 调整指令 : {adjustment_prompt}"
+    debug_info += "\n"
+
+    # Check if we've reached max retries or requirement is met
+    is_final = meets_requirement or adjustment_count >= MAX_RETRIES
+
+    if is_final:
+        # This is the final check - collect all debug_info and create final message
+        all_debug_info = []
+        all_ai_contents = []
+
+        # Collect debug_info and clean content from all AI messages
+        for msg in messages:
+            if isinstance(msg, AIMessage):
+                msg_content = str(msg.content)
+
+                # Extract clean content (remove debug_info if present)
+                if " 🔍  [ 长度检查调试信息 ]" in msg_content:
+                    parts = msg_content.split(" 🔍  [ 长度检查调试信息 ]")
+                    clean_content = parts[0].strip()
+                    # Extract debug_info
+                    for part in parts[1:]:
+                        debug_line = " 🔍  [ 长度检查调试信息 ]" + part.split("\n")[0]
+                        all_debug_info.append(debug_line)
+                else:
+                    clean_content = msg_content.strip()
+
+                # Store clean content (we'll use the last one)
+                if clean_content:
+                    all_ai_contents.append(clean_content)
+
+        # Add current debug_info
+        all_debug_info.append(debug_info.strip())
+
+        # Use the last clean content (or current content if no previous ones)
+        final_clean_content = content if not all_ai_contents else all_ai_contents[-1]
+
+        # Build final messages list: ONLY keep original user message
+        # Filter out ALL intermediate messages (AI responses, adjustment prompts, etc.)
+        final_messages = []
+
+        # Find and keep ONLY the original user message (the one with length requirement)
+        for msg in messages:
+            # Skip any message with do-not-render- prefix
+            msg_id = getattr(msg, 'id', None) or ''
+            if msg_id.startswith('do-not-render-'):
+                continue
+
+            # Keep ONLY the original user message (not adjustment prompts)
+            if isinstance(msg, HumanMessage):
+                msg_content = str(msg.content)
+                if not (" 请使用" in msg_content and " 字 " in msg_content):
+                    final_messages.append(msg)
+                    break  # Only keep the first original user message
+            # Skip ALL AI messages - they'll be replaced by final one
+            elif isinstance(msg, AIMessage):
+                continue
+            # Skip ToolMessages - we'll add our own
+            elif isinstance(msg, ToolMessage):
+                continue
+
+        # Create tool call structure for debug info to display as Tool Result
+        tool_call_id = f"call_{uuid.uuid4().hex[:12]}"
+
+        # Create AIMessage with tool_call for length_check
+        # This will show as a tool call in the UI
+        ai_with_tool_call = AIMessage(
+            content="",
+            tool_calls=[{
+                "id": tool_call_id,
+                "name": "length_check",
+                "args": {}
+            }]
+        )
+        final_messages.append(ai_with_tool_call)
+
+        # Create ToolMessage for debug info (will show as Tool Result in UI)
+        debug_tool_result = "\n".join(all_debug_info)
+        tool_message = ToolMessage(
+            content=debug_tool_result,
+            tool_call_id=tool_call_id,
+            name="length_check"
+        )
+        final_messages.append(tool_message)
+
+        # Add final AI message with clean content only
+        final_messages.append(AIMessage(content=final_clean_content))
+
+        return {"messages": final_messages}
+    else:
+        # Not final yet - hide intermediate messages and store debug_info
+        updated_messages = []
+
+        for msg in messages:
+            # Replace the last AI message with a hidden version that includes debug_info
+            if msg == last_ai_message:
+                # Store debug_info appended to the message for later collection
+                if isinstance(msg.content, str):
+                    updated_content = msg.content + debug_info
+                elif isinstance(msg.content, list):
+                    updated_content = list(msg.content)
+                    updated_content.append({"type": "text", "text": debug_info})
+                else:
+                    updated_content = str(msg.content) + debug_info
+
+                # Hide intermediate AI message from UI by prefixing ID
+                msg_id = getattr(msg, 'id', None) or f"ai-{uuid.uuid4().hex[:12]}"
+                hidden_id = f"do-not-render-{msg_id}"
+                # Replace the message with hidden version
+                updated_messages.append(AIMessage(content=updated_content, id=hidden_id))
+            else:
+                # Keep other messages as-is, but also hide any that already have the prefix
+                updated_messages.append(msg)
+
+        # Add adjustment prompt - hide it from UI by prefixing ID
+        adjustment_msg = HumanMessage(content=adjustment_prompt)
+        adjustment_msg_id = getattr(adjustment_msg, 'id', None) or f"human-{uuid.uuid4().hex[:12]}"
+        adjustment_msg.id = f"do-not-render-{adjustment_msg_id}"
+        updated_messages.append(adjustment_msg)
+
+        return {"messages": updated_messages}
+```
+
+</details>
 
 1. 统计调整尝试次数（跟踪重试次数）
 2. 查找最后一条 AI 消息
@@ -378,7 +1021,52 @@ Answer:
 
 下面需要基于当前调试信息state构建决策点，判断是否要继续循环，修改graph的workflow以构建环：
 
-[route.py](examples/route.py#L1-L37)
+将上一版的 `workflow.add_edge("agent", END)` 替换为下面的代码，保留最后的 `graph = workflow.compile()`。
+
+<details>
+<summary><strong>agent_graph.py · 第四步：根据检查结果重试或结束</strong></summary>
+
+```python
+def should_continue(state: Annotated[dict, add_messages]) -> str:
+    """
+    Determine if we should continue looping or end.
+    Checks if the last message is a HumanMessage with explicit adjustment prompt
+    that was added by check_length (i.e., comes right after an AIMessage).
+    """
+    messages = state.get("messages", [])
+    if not messages or len(messages) < 2:
+        return "end"
+
+    last_message = messages[-1]
+    second_last_message = messages[-2]
+
+    # Check if last message is an explicit adjustment prompt and second last is an AI message
+    # This indicates check_length added the adjustment prompt
+    if isinstance(last_message, HumanMessage) and isinstance(second_last_message, AIMessage):
+        content = last_message.content
+        if isinstance(content, str):
+            # Check if it's an explicit adjustment prompt (e.g., " 请使用不少于 100 字 ")
+            if " 请使用" in content and " 字 " in content:
+                return "continue"
+
+    return "end"
+
+# Add length check node
+workflow.add_node("check_length", check_length)
+workflow.add_edge("agent", "check_length")
+
+# Conditional edge: continue to agent if adjustment needed, otherwise end
+workflow.add_conditional_edges(
+    "check_length",
+    should_continue,
+    {
+        "continue": "agent",
+        "end": END,
+    }
+)
+```
+
+</details>
 
 决策点should_continue：
 
@@ -402,7 +1090,68 @@ Answer:
 
 下面调整agent调用的后处理，隐藏prompt调整过程的HumanMessage和中间的不符合要求的AIMessage，将debug信息置于Tool Result中，使得chat用户界面更简洁专业：
 
-[postprocess.py](examples/postprocess.py#L1-L55)
+<details>
+<summary><strong>agent_graph.py · 第五步：替换 invoke_agent，隐藏中间消息</strong></summary>
+
+```python
+# Create a wrapper function to invoke the agent
+def invoke_agent(state: Annotated[dict, add_messages]):
+    """Invoke the base agent with the processed messages."""
+    result = base_agent.invoke(state)
+
+    # Immediately hide AI messages if there's a length requirement
+    # This prevents them from showing in the UI before check_length processes them
+    messages = result.get("messages", [])
+    has_length_requirement = False
+
+    # Check if any human message has a length requirement
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            msg_content = msg.content
+            if isinstance(msg_content, list):
+                text_content = ""
+                for block in msg_content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        text_content += str(block.get("text", ""))
+                    elif isinstance(block, str):
+                        text_content += block
+                msg_content = text_content
+            else:
+                msg_content = str(msg_content)
+
+            # Skip adjustment prompts
+            if " 请使用" in str(msg_content) and " 字 " in str(msg_content):
+                continue
+
+            if _extract_length_requirement(str(msg_content)):
+                has_length_requirement = True
+                break
+
+    # If there's a length requirement, hide ALL AI messages immediately
+    # check_length will decide which ones to show in the final state
+    if has_length_requirement:
+        updated_messages = []
+        for msg in messages:
+            if isinstance(msg, AIMessage):
+                # Hide all AI messages - check_length will add the final one
+                msg_id = getattr(msg, 'id', None) or f"ai-{uuid.uuid4().hex[:12]}"
+                hidden_id = f"do-not-render-{msg_id}"
+                # Preserve all attributes
+                hidden_msg = AIMessage(
+                    content=msg.content,
+                    id=hidden_id,
+                    tool_calls=getattr(msg, 'tool_calls', None),
+                    response_metadata=getattr(msg, 'response_metadata', None)
+                )
+                updated_messages.append(hidden_msg)
+            else:
+                updated_messages.append(msg)
+        return {"messages": updated_messages}
+
+    return result
+```
+
+</details>
 
 <details>
 <summary><strong>🔄 运行结果 · 字数检查与自动调整</strong></summary>
@@ -410,7 +1159,3 @@ Answer:
 ![length](assets/length.png)
 
 </details>
-
-## 附件
-
-代码库链接：[AI-Agent-with-LangGraph](./)

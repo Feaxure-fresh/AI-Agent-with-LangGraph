@@ -24,7 +24,7 @@ def invoke_agent(state: Annotated[dict, add_messages]):
                 msg_content = str(msg_content)
 
             # Skip adjustment prompts
-            if " 请使用 " in str(msg_content) and " 字 " in str(msg_content):
+            if " 请使用" in str(msg_content) and " 字 " in str(msg_content):
                 continue
 
             if _extract_length_requirement(str(msg_content)):

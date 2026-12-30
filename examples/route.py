@@ -17,7 +17,7 @@ def should_continue(state: Annotated[dict, add_messages]) -> str:
         content = last_message.content
         if isinstance(content, str):
             # Check if it's an explicit adjustment prompt (e.g., " 请使用不少于 100 字 ")
-            if " 请使用 " in content and " 字 " in content:
+            if " 请使用" in content and " 字 " in content:
                 return "continue"
 
     return "end"

@@ -87,7 +87,7 @@ def check_length(state: Annotated[dict, add_messages]):
     adjustment_count = sum(1 for msg in messages
                           if isinstance(msg, HumanMessage) and
                           isinstance(msg.content, str) and
-                          (" 请使用 " in msg.content and " 字 " in msg.content))
+                          (" 请使用" in msg.content and " 字 " in msg.content))
 
     # Maximum retry limit to prevent infinite loops
     MAX_RETRIES = 5
@@ -146,7 +146,7 @@ def check_length(state: Annotated[dict, add_messages]):
                 msg_content = str(msg_content)
 
             # Skip adjustment prompts
-            if " 请使用 " in msg_content and " 字 " in msg_content:
+            if " 请使用" in msg_content and " 字 " in msg_content:
                 continue
 
             requirement = _extract_length_requirement(msg_content)
@@ -230,7 +230,7 @@ def check_length(state: Annotated[dict, add_messages]):
             # Keep ONLY the original user message (not adjustment prompts)
             if isinstance(msg, HumanMessage):
                 msg_content = str(msg.content)
-                if not (" 请使用 " in msg_content and " 字 " in msg_content):
+                if not (" 请使用" in msg_content and " 字 " in msg_content):
                     final_messages.append(msg)
                     break  # Only keep the first original user message
             # Skip ALL AI messages - they'll be replaced by final one
