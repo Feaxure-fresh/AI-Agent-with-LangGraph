@@ -2,16 +2,16 @@
 
 Title: Build An AI Agent From Scratch
 
-这是我学习用 LangGraph 从零构建 AI Agent 的个人笔记。整个项目都围绕 LangGraph 展开：先用 LangChain 的 `create_agent` 跑通最简单的一问一答，再用 LangGraph 的 `StateGraph` 自己定义节点、状态和执行顺序。
+这是我用 LangGraph 从零构建 AI Agent 的学习笔记。最初，我用 LangChain 的 `create_agent` 跑通了简单的一问一答。随着工具和记忆的加入，我开始关心两个问题：除了对话历史，Agent 还能从哪里获取回答所需的信息？如果第一次尝试没达到要求，它又该怎样利用这次结果继续完成任务？
 
-最终，我们会做出一个**能在网页上对话、搜索资料、读取 PDF，并按字数要求自动修改回答的 AI 助手**。比如，上传一份介绍鲸鱼的 PDF，让它写一段 30 字的介绍。如果字数不符合要求，助手会带着调整提示重新生成，直到达标或达到重试上限。
+带着这两个问题，我们会用 LangGraph 的 `StateGraph` 搭建一个**能结合本地文件和网络资料回答问题，并根据反馈调整执行过程的对话式 Agent**。在网页上，你可以围绕上传的文件连续提问。在图中，你可以看到信息如何在节点之间传递，以及一次检查如何让流程回到前面的节点。
 
 读完这篇笔记，你可以学会：
 
 1. 接入大语言模型，让 Agent 根据问题选择 Wikipedia 或网络搜索工具。
 2. 用检查点和 `thread_id` 保存多轮对话，在不同会话之间切换。
-3. 将 Agent 接入 Agent Chat UI，把 PDF 附件中的文字和问题一起交给模型。
-4. 用 `StateGraph` 串联文件解析、模型调用和字数检查，通过条件边控制重试和退出。
+3. 通过 Agent Chat UI 上传本地文件，把文件内容和用户的问题一起传给 Agent，让它依据材料作答。
+4. 用 `StateGraph` 构建有环图，让检查节点把反馈写入状态，再通过条件边决定返回哪个节点、何时结束。
 
 **目录**　[准备工作](#准备工作) · [功能实现](#功能实现) · [langgraph进阶](#langgraph进阶)
 
@@ -549,7 +549,7 @@ graph = workflow.compile()  # Creates an executable graph
 
 #### langgraph实现
 
-下面我们修改agent_graph.py，使其支持读取传入的pdf文件，并将内容与prompt一起输入到LLM中：
+用户在网页上上传本地文件后，Agent 怎样才能结合文件内容回答问题？这里以 PDF 为例，在 `agent_graph.py` 中增加一个文件处理节点，先提取附件中的文字，再把它和用户的问题一起传给模型。
 
 <details>
 <summary><strong>agent_graph.py · 第二步：读取 PDF 并调用 Agent</strong></summary>
@@ -689,7 +689,9 @@ Answer:
 
 ### 3、构建有环graph
 
-下面我们为Agent加入一个loop，例如加入一个check_length方法用以检测Agent返回的字数，如果字数不符合要求，则修改提示词让Agent重新生成，直到符合要求：
+前面的图从文件处理一路走到模型生成，回答一旦生成，流程就结束了。现在我们给图加一条回到 `agent` 的边，让上一次的执行结果也能参与下一次生成。
+
+这里用字数要求来演示这个回路。`check_length` 检查回答的长度，如果还没达标，就把调整提示写入状态。条件边根据检查结果决定是回到 `agent` 再试一次，还是结束流程。
 
 ![process_files → agent → check_length，continue 从右侧返回 agent，end 退出到 END](assets/agent-loop.svg)
 
