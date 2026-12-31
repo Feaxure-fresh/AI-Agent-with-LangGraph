@@ -13,6 +13,8 @@ Title: Build An AI Agent From Scratch
 3. 通过 Agent Chat UI 上传本地文件，把文件内容和用户的问题一起传给 Agent，让它依据材料作答。
 4. 用 `StateGraph` 构建有环图，让检查节点把反馈写入状态，再通过条件边决定返回哪个节点、何时结束。
 
+完整实现见 [命令行入口](main.py)、[工具定义](tool.py) 和 [LangGraph 工作流](agent_graph.py)。运行前请安装 [依赖](requirements.txt)，将 [配置模板](keys.env.example) 复制为 `keys.env` 并填写所选模型的密钥。[examples/](examples/) 保留笔记中的分步示例。
+
 **目录**　[准备工作](#准备工作) · [功能实现](#功能实现) · [langgraph进阶](#langgraph进阶)
 
 ## 准备工作
